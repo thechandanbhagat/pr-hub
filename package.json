@@ -1,0 +1,273 @@
+{
+  "name": "pr-reviewer",
+  "displayName": "PR Reviewer - Multi-Platform",
+  "description": "AI-powered code review for Pull Requests across Azure DevOps, GitHub, GitLab, and Bitbucket using GitHub Copilot",
+  "version": "1.0.0",
+  "publisher": "chandan",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other",
+    "Linters"
+  ],
+  "keywords": [
+    "azure devops",
+    "github",
+    "gitlab",
+    "bitbucket",
+    "pull request",
+    "code review",
+    "copilot",
+    "ai"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "prReviewer.reviewPR",
+        "title": "Review Current PR",
+        "category": "PR Reviewer",
+        "icon": "$(search-fuzzy)"
+      },
+      {
+        "command": "prReviewer.configurePlatform",
+        "title": "Configure Platform (Azure DevOps, GitHub, GitLab, Bitbucket)",
+        "category": "PR Reviewer"
+      },
+      {
+        "command": "prReviewer.quickSetup",
+        "title": "Quick Setup (Auto-detect from Git Remote)",
+        "category": "PR Reviewer"
+      },
+      {
+        "command": "prReviewer.selectPR",
+        "title": "Select PR from Any Platform",
+        "category": "PR Reviewer"
+      },
+      {
+        "command": "prReviewer.refreshPR",
+        "title": "Refresh PR",
+        "category": "PR Reviewer",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "prReviewer.postComments",
+        "title": "Post Review Comments",
+        "category": "PR Reviewer"
+      },
+      {
+        "command": "prReviewer.watchPR",
+        "title": "Watch PR (Enable Auto-Sync)",
+        "category": "PR Reviewer",
+        "icon": "$(eye)"
+      },
+      {
+        "command": "prReviewer.unwatchPR",
+        "title": "Unwatch PR",
+        "category": "PR Reviewer",
+        "icon": "$(eye-closed)"
+      },
+      {
+        "command": "prReviewer.clearCache",
+        "title": "Clear PR Cache",
+        "category": "PR Reviewer"
+      },
+      {
+        "command": "prReviewer.testConnection",
+        "title": "Test Connection",
+        "category": "PR Reviewer"
+      },
+      {
+        "command": "prReviewer.listPRs",
+        "title": "List Pull Requests",
+        "category": "PR Reviewer"
+      },
+      {
+        "command": "prReviewer.showCacheStats",
+        "title": "Show Cache Statistics",
+        "category": "PR Reviewer"
+      }
+    ],
+    "views": {
+      "explorer": [
+        {
+          "id": "prReviewerView",
+          "name": "PR Reviewer"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "PR Reviewer",
+      "properties": {
+        "prReviewer.platforms.azure.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable Azure DevOps integration"
+        },
+        "prReviewer.platforms.azure.organizations": {
+          "type": "array",
+          "default": [],
+          "description": "Configured Azure DevOps organizations"
+        },
+        "prReviewer.platforms.github.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable GitHub integration"
+        },
+        "prReviewer.platforms.github.authMethod": {
+          "type": "string",
+          "enum": ["pat", "oauth"],
+          "default": "pat",
+          "description": "GitHub authentication method"
+        },
+        "prReviewer.platforms.gitlab.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable GitLab integration"
+        },
+        "prReviewer.platforms.gitlab.instance": {
+          "type": "string",
+          "default": "https://gitlab.com",
+          "description": "GitLab instance URL"
+        },
+        "prReviewer.platforms.gitlab.authMethod": {
+          "type": "string",
+          "enum": ["pat", "oauth"],
+          "default": "pat",
+          "description": "GitLab authentication method"
+        },
+        "prReviewer.platforms.bitbucket.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable Bitbucket integration"
+        },
+        "prReviewer.platforms.bitbucket.workspace": {
+          "type": "string",
+          "default": "",
+          "description": "Bitbucket workspace name"
+        },
+        "prReviewer.cache.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable local PR caching"
+        },
+        "prReviewer.cache.strategy": {
+          "type": "string",
+          "enum": ["manual", "auto-sync", "hybrid"],
+          "default": "hybrid",
+          "description": "Cache synchronization strategy"
+        },
+        "prReviewer.cache.autoSyncInterval": {
+          "type": "number",
+          "default": 15,
+          "minimum": 5,
+          "maximum": 60,
+          "description": "Auto-sync interval in minutes"
+        },
+        "prReviewer.cache.maxSize": {
+          "type": "number",
+          "default": 500,
+          "description": "Maximum cache size in MB"
+        },
+        "prReviewer.cache.retention": {
+          "type": "number",
+          "default": 30,
+          "description": "Cache retention period in days"
+        },
+        "prReviewer.cache.showCacheIndicators": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show cache status indicators in tree view"
+        },
+        "prReviewer.review.autoReview": {
+          "type": "boolean",
+          "default": false,
+          "description": "Automatically review PR when opened"
+        },
+        "prReviewer.review.maxFilesPerReview": {
+          "type": "number",
+          "default": 20,
+          "description": "Maximum number of files to review at once"
+        },
+        "prReviewer.review.excludedPatterns": {
+          "type": "array",
+          "default": [
+            "**/node_modules/**",
+            "**/dist/**",
+            "**/build/**",
+            "**/*.min.js",
+            "**/*.lock"
+          ],
+          "description": "File patterns to exclude from review"
+        },
+        "prReviewer.ui.showStatusBar": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show status bar item"
+        },
+        "prReviewer.ui.postComments": {
+          "type": "boolean",
+          "default": false,
+          "description": "Automatically post comments to platform"
+        },
+        "prReviewer.ui.confirmBeforePosting": {
+          "type": "boolean",
+          "default": true,
+          "description": "Ask for confirmation before posting comments"
+        }
+      }
+    },
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "prReviewer.reviewPR",
+          "when": "editorIsOpen"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "prReviewer.refreshPR",
+          "when": "view == prReviewerView",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "prReviewer.watchPR",
+          "when": "view == prReviewerView && viewItem == pr-unwatched",
+          "group": "inline"
+        },
+        {
+          "command": "prReviewer.unwatchPR",
+          "when": "view == prReviewerView && viewItem == pr-watching",
+          "group": "inline"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "pretest": "npm run compile && npm run lint",
+    "lint": "eslint src --ext ts",
+    "test": "node ./out/test/runTest.js"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/vscode": "^1.85.0",
+    "@types/better-sqlite3": "^7.6.8",
+    "@typescript-eslint/eslint-plugin": "^6.0.0",
+    "@typescript-eslint/parser": "^6.0.0",
+    "eslint": "^8.0.0",
+    "typescript": "^5.3.0"
+  },
+  "dependencies": {
+    "azure-devops-node-api": "^12.5.0",
+    "@octokit/rest": "^20.0.0",
+    "@gitbeaker/node": "^35.8.1",
+    "axios": "^1.6.0",
+    "date-fns": "^3.0.0"
+  }
+}
