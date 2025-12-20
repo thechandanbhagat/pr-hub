@@ -28,16 +28,53 @@ export class GitHubProvider extends BasePlatformProvider {
   private defaultOwner?: string;
   private defaultRepo?: string;
 
-  constructor(secretStorage: vscode.SecretStorage) {
+  constructor(secretStorage: vscode.SecretStorage, globalState?: vscode.Memento) {
     super('github', 'GitHub', 'github');
-    this.authManager = new GitHubAuthManager(secretStorage);
+    this.authManager = new GitHubAuthManager(secretStorage, globalState);
     this.client = new GitHubClient();
+  }
+
+  /**
+   * Restore authentication from stored credentials
+   */
+  public async restoreAuth(): Promise<boolean> {
+    try {
+      const storedAuth = await this.authManager.getAuth();
+      if (!storedAuth || !storedAuth.token) {
+        return false;
+      }
+
+      // Check if OAuth token is expired
+      if (storedAuth.method === 'oauth' && this.authManager.isTokenExpired(storedAuth.expiresAt)) {
+        console.log('[GitHubProvider] OAuth token expired, cannot restore');
+        return false;
+      }
+
+      // Initialize client with stored token
+      this.client.initialize(storedAuth.token);
+
+      // Test connection
+      const isValid = await this.client.testConnection();
+      if (isValid) {
+        this._isAuthenticated = true;
+        this.authConfig = storedAuth;
+        console.log('[GitHubProvider] Authentication restored');
+        return true;
+      }
+
+      return false;
+    } catch (error) {
+      console.error('[GitHubProvider] Failed to restore auth:', error);
+      return false;
+    }
   }
 
   /**
    * Authentication
    */
   public async authenticate(config: AuthConfig): Promise<void> {
+    console.log('[GitHubProvider] authenticate() called');
+
     if (config.method === 'oauth') {
       // OAuth will be implemented in Phase 4
       throw new Error('OAuth authentication not yet implemented for GitHub');
@@ -62,7 +99,14 @@ export class GitHubProvider extends BasePlatformProvider {
     }
 
     // Store auth
-    await this.authManager.storeAuth(config);
+    console.log('[GitHubProvider] Calling storeAuth...');
+    try {
+      await this.authManager.storeAuth(config);
+      console.log('[GitHubProvider] ✅ storeAuth completed successfully');
+    } catch (error) {
+      console.error('[GitHubProvider] ❌ storeAuth failed:', error);
+      throw error;
+    }
 
     this._isAuthenticated = true;
     this.authConfig = config;
@@ -187,6 +231,54 @@ export class GitHubProvider extends BasePlatformProvider {
       return files.map(file => this.mapToFileChange(file));
     } catch (error) {
       this.handleError('get file changes', error);
+    }
+  }
+
+  public async getFileContent(prId: string | number, filePath: string): Promise<string> {
+    if (!this._isAuthenticated) {
+      throw new Error('Not authenticated');
+    }
+
+    try {
+      const numericId = typeof prId === 'string' ? parseInt(prId, 10) : prId;
+      const { owner, repo } = this.getOwnerRepo();
+
+      // Get PR details to find the head commit
+      const pr = await this.client.getPullRequest(owner, repo, numericId);
+      const headSha = pr.head.sha;
+
+      // Normalize file path - remove leading slash for GitHub API
+      const normalizedPath = filePath.startsWith('/') ? filePath.slice(1) : filePath;
+
+      // Fetch file content from the PR's source branch
+      const content = await this.client.getFileContent(owner, repo, normalizedPath, headSha);
+      return content;
+    } catch (error) {
+      this.handleError('get file content', error);
+    }
+  }
+
+  public async getFileContentOriginal(prId: string | number, filePath: string): Promise<string> {
+    if (!this._isAuthenticated) {
+      throw new Error('Not authenticated');
+    }
+
+    try {
+      const numericId = typeof prId === 'string' ? parseInt(prId, 10) : prId;
+      const { owner, repo } = this.getOwnerRepo();
+
+      // Get PR details to find the base commit
+      const pr = await this.client.getPullRequest(owner, repo, numericId);
+      const baseSha = pr.base.sha;
+
+      // Normalize file path - remove leading slash for GitHub API
+      const normalizedPath = filePath.startsWith('/') ? filePath.slice(1) : filePath;
+
+      // Fetch file content from the target branch
+      const content = await this.client.getFileContent(owner, repo, normalizedPath, baseSha);
+      return content;
+    } catch (error) {
+      this.handleError('get original file content', error);
     }
   }
 

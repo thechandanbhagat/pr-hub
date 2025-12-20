@@ -159,9 +159,178 @@ export class AzureClient {
         project
       );
 
+      console.log('[AzureClient] PR changes raw response:', JSON.stringify(changes, null, 2));
+
       return changes;
     } catch (error) {
       throw new Error(`Failed to get file changes: ${error}`);
+    }
+  }
+
+  /**
+   * Get file content from a PR
+   */
+  public async getFileContent(
+    project: string,
+    repositoryId: string,
+    pullRequestId: number,
+    filePath: string,
+    version: 'current' | 'original' = 'current'
+  ): Promise<string> {
+    if (!this.gitApi) {
+      throw new Error('Client not initialized');
+    }
+
+    try {
+      // Get the PR to access commit information
+      const pr = await this.gitApi.getPullRequest(repositoryId, pullRequestId, project);
+
+      if (!pr) {
+        throw new Error('Pull request not found');
+      }
+
+      let commitId: string = '';
+      let branchName: string = '';
+
+      const prAny = pr as any;
+
+      if (version === 'current') {
+        // Get from source branch (current/modified version)
+        commitId = prAny.sourceRefCommit?.commitId || '';
+        branchName = prAny.sourceRefName || '';
+      } else {
+        // Get from target branch (original/base version)
+        commitId = prAny.targetRefCommit?.commitId || '';
+        branchName = prAny.targetRefName || '';
+      }
+
+      // If we don't have a commit ID, try to get it from PR iterations
+      if (!commitId) {
+        try {
+          const iterations = await this.gitApi.getPullRequestIterations(
+            repositoryId,
+            pullRequestId,
+            project
+          );
+
+          if (iterations && iterations.length > 0) {
+            if (version === 'current') {
+              // Get the latest iteration (most recent commit)
+              const latestIteration = iterations[iterations.length - 1];
+              commitId = latestIteration.sourceRefCommit?.commitId || '';
+              console.log('[AzureClient] Got commitId from iteration:', commitId);
+            } else {
+              // For original version, we still need the target commit
+              // The PR's target commit should have been set above
+              commitId = prAny.targetRefCommit?.commitId || '';
+            }
+          }
+        } catch (iterError) {
+          console.warn('[AzureClient] Could not fetch iterations:', iterError);
+        }
+      }
+
+      if (!commitId && !branchName) {
+        throw new Error('Could not determine commit or branch for file content');
+      }
+
+      // Normalize file path - Azure API expects path without leading slash
+      const normalizedPath = filePath.startsWith('/') ? filePath.slice(1) : filePath;
+
+      try {
+        // Get the item first to find the blob ID
+        console.log('[AzureClient] Fetching item:', normalizedPath, 'from', version, 'version');
+        console.log('[AzureClient] Using commitId:', commitId || 'none', 'branchName:', branchName);
+
+        // Azure DevOps API requires commit ID for getItem - branch names don't always work
+        // So if we have a branchName but no commitId, we need to resolve the branch to a commit
+        let versionDescriptor: any;
+
+        if (commitId) {
+          versionDescriptor = {
+            versionType: 'commit',
+            version: commitId
+          };
+        } else {
+          // Use branch name, but strip the refs/heads/ prefix if present
+          const cleanBranchName = branchName.replace(/^refs\/heads\//, '');
+          versionDescriptor = {
+            versionType: 'branch',
+            version: cleanBranchName
+          };
+          console.log('[AzureClient] Using cleaned branch name:', cleanBranchName);
+        }
+
+        const item = await this.gitApi.getItem(
+          repositoryId,
+          normalizedPath,
+          project,
+          { versionDescriptor } as any
+        );
+
+        console.log('[AzureClient] Item retrieved:', item?.objectId, item?.path);
+        console.log('[AzureClient] Full item response:', JSON.stringify(item, null, 2));
+
+        if (!item || !item.objectId) {
+          console.warn('[AzureClient] File not found or no objectId:', {
+            itemExists: !!item,
+            objectId: item?.objectId,
+            path: item?.path,
+            filePath: normalizedPath,
+            version,
+            commitId,
+            branchName
+          });
+          return `// File did not exist in this version\n// Path: ${normalizedPath}`;
+        }
+
+        // Get the blob content using the object ID
+        if (item.objectId) {
+          try {
+            console.log('[AzureClient] Fetching blob content for:', item.objectId);
+            const blob = await this.gitApi.getBlobContent(
+              repositoryId,
+              item.objectId,
+              project
+            );
+
+            console.log('[AzureClient] Blob retrieved, type:', typeof blob);
+
+            if (blob) {
+              // The blob might be returned as a string or as a stream
+              if (typeof blob === 'string') {
+                return blob;
+              }
+              // If it's a stream-like object, try to convert it
+              if (blob instanceof Buffer) {
+                return blob.toString('utf-8');
+              }
+              // Try to get the content property
+              if ((blob as any).content) {
+                return (blob as any).content;
+              }
+              console.log('[AzureClient] Blob type not recognized, returning stringified:', Object.keys(blob || {}));
+              return JSON.stringify(blob, null, 2);
+            }
+          } catch (blobError) {
+            console.warn(`[AzureClient] Failed to get blob content for ${normalizedPath}:`, blobError);
+            // If blob fetch fails, return a message indicating the file exists but content couldn't be retrieved
+            return `// File content could not be retrieved via API\n// This may be a limitation of the Azure DevOps API connection\n// Path: ${normalizedPath}`;
+          }
+        }
+
+        console.log('[AzureClient] No object ID in item response');
+        return `// File found but no object ID returned\n// Path: ${normalizedPath}`;
+      } catch (error: any) {
+        console.error('[AzureClient] Error fetching file:', error);
+        // If file doesn't exist in this version, return empty content
+        if (error.status === 404 || error.message?.includes('not found')) {
+          return `// File did not exist in this version\n// Path: ${normalizedPath}`;
+        }
+        throw error;
+      }
+    } catch (error) {
+      throw new Error(`Failed to get file content: ${error}`);
     }
   }
 

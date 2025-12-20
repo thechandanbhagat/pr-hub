@@ -78,6 +78,22 @@ export interface IPlatformProvider {
   getFileChanges(prId: string | number): Promise<FileChange[]>;
 
   /**
+   * Get file content from a PR (current version in the PR)
+   * @param prId Pull request ID
+   * @param filePath Path to the file
+   * @returns File content as string
+   */
+  getFileContent?(prId: string | number, filePath: string): Promise<string>;
+
+  /**
+   * Get original file content from the target branch
+   * @param prId Pull request ID
+   * @param filePath Path to the file
+   * @returns Original file content as string
+   */
+  getFileContentOriginal?(prId: string | number, filePath: string): Promise<string>;
+
+  /**
    * Get list of repositories accessible to the user
    * @returns List of repositories
    */

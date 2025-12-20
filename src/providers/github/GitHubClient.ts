@@ -117,6 +117,47 @@ export class GitHubClient {
   }
 
   /**
+   * Get file content from a specific commit
+   */
+  public async getFileContent(
+    owner: string,
+    repo: string,
+    filePath: string,
+    ref: string = 'HEAD'
+  ): Promise<string> {
+    if (!this.octokit) {
+      throw new Error('Client not initialized');
+    }
+
+    try {
+      const { data } = await this.octokit.repos.getContent({
+        owner,
+        repo,
+        path: filePath,
+        ref
+      });
+
+      if (Array.isArray(data)) {
+        throw new Error('Path is a directory, not a file');
+      }
+
+      // Handle different file types
+      if ('content' in data && data.type === 'file') {
+        // Decode base64 content
+        const content = Buffer.from(data.content, 'base64').toString('utf-8');
+        return content;
+      }
+
+      throw new Error('Cannot read file content');
+    } catch (error: any) {
+      if (error.status === 404) {
+        throw new Error(`File not found: ${filePath}`);
+      }
+      throw error;
+    }
+  }
+
+  /**
    * Create a comment on a pull request
    */
   public async createComment(
