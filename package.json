@@ -1,11 +1,21 @@
 {
-  "name": "pr-reviewer",
-  "displayName": "PR Reviewer - Multi-Platform",
-  "description": "AI-powered code review for Pull Requests across Azure DevOps, GitHub, GitLab, and Bitbucket using GitHub Copilot",
-  "version": "1.0.0",
-  "publisher": "chandan",
+  "name": "pr-hub",
+  "displayName": "PR Hub",
+  "description": "AI-powered pull request reviews across GitHub, Azure DevOps, GitLab, and Bitbucket",
+  "version": "1.1.0",
+  "publisher": "thechandanbhagat",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/thechandanbhagat/pr-hub.git"
+  },
+  "author": {
+    "name": "Chandan Gupta Bhagat",
+    "email": "chandan.bhagat@outlook.com",
+    "url": "https://chandanbhagat.com.np"
+  },
+  "icon": "assets/icon.png",
   "engines": {
-    "vscode": "^1.85.0"
+    "vscode": "^1.90.0"
   },
   "categories": [
     "Other",
@@ -24,6 +34,12 @@
   "main": "./out/extension.js",
   "contributes": {
     "commands": [
+      {
+        "command": "prReviewer.refresh",
+        "title": "Refresh Pull Requests",
+        "category": "PR Reviewer",
+        "icon": "$(refresh)"
+      },
       {
         "command": "prReviewer.reviewPR",
         "title": "Review Current PR",
@@ -87,13 +103,74 @@
         "command": "prReviewer.showCacheStats",
         "title": "Show Cache Statistics",
         "category": "PR Reviewer"
+      },
+      {
+        "command": "prReviewer.toggleEmptyRepos",
+        "title": "Toggle Show/Hide Repositories Without PRs",
+        "category": "PR Reviewer",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "prReviewer.reviewWithCopilot",
+        "title": "AI Review with GitHub Copilot",
+        "category": "PR Reviewer",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "prReviewer.openPRDetails",
+        "title": "Open PR Details",
+        "category": "PR Reviewer"
       }
     ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "prReviewer",
+          "title": "PR Reviewer",
+          "icon": "$(git-pull-request)"
+        }
+      ]
+    },
     "views": {
-      "explorer": [
+      "prReviewer": [
         {
           "id": "prReviewerView",
-          "name": "PR Reviewer"
+          "name": "Pull Requests"
+        }
+      ]
+    },
+    "menus": {
+      "view/title": [
+        {
+          "command": "prReviewer.refresh",
+          "when": "view == prReviewerView",
+          "group": "navigation"
+        },
+        {
+          "command": "prReviewer.toggleEmptyRepos",
+          "when": "view == prReviewerView",
+          "group": "navigation"
+        },
+        {
+          "command": "prReviewer.configurePlatform",
+          "when": "view == prReviewerView"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "prReviewer.openPRDetails",
+          "when": "view == prReviewerView && viewItem == pr",
+          "group": "1_view@1"
+        },
+        {
+          "command": "prReviewer.reviewWithCopilot",
+          "when": "view == prReviewerView && viewItem == pr",
+          "group": "2_ai@1"
+        },
+        {
+          "command": "prReviewer.refreshPR",
+          "when": "view == prReviewerView && viewItem == pr",
+          "group": "3_actions@1"
         }
       ]
     },
@@ -146,6 +223,37 @@
           "type": "string",
           "default": "",
           "description": "Bitbucket workspace name"
+        },
+        "prReviewer.ai.provider": {
+          "type": "string",
+          "enum": ["github-models", "openai", "azure-openai", "copilot"],
+          "default": "github-models",
+          "description": "AI provider for code reviews (github-models is free with GitHub authentication)"
+        },
+        "prReviewer.ai.githubToken": {
+          "type": "string",
+          "default": "",
+          "description": "GitHub Personal Access Token for GitHub Models API (free tier available)"
+        },
+        "prReviewer.ai.openaiApiKey": {
+          "type": "string",
+          "default": "",
+          "description": "OpenAI API Key (required if using OpenAI provider)"
+        },
+        "prReviewer.ai.azureOpenaiEndpoint": {
+          "type": "string",
+          "default": "",
+          "description": "Azure OpenAI endpoint URL"
+        },
+        "prReviewer.ai.azureOpenaiKey": {
+          "type": "string",
+          "default": "",
+          "description": "Azure OpenAI API key"
+        },
+        "prReviewer.ai.model": {
+          "type": "string",
+          "default": "gpt-4o-mini",
+          "description": "AI model to use for reviews"
         },
         "prReviewer.cache.enabled": {
           "type": "boolean",
@@ -217,33 +325,6 @@
           "description": "Ask for confirmation before posting comments"
         }
       }
-    },
-    "menus": {
-      "commandPalette": [
-        {
-          "command": "prReviewer.reviewPR",
-          "when": "editorIsOpen"
-        }
-      ],
-      "view/title": [
-        {
-          "command": "prReviewer.refreshPR",
-          "when": "view == prReviewerView",
-          "group": "navigation"
-        }
-      ],
-      "view/item/context": [
-        {
-          "command": "prReviewer.watchPR",
-          "when": "view == prReviewerView && viewItem == pr-unwatched",
-          "group": "inline"
-        },
-        {
-          "command": "prReviewer.unwatchPR",
-          "when": "view == prReviewerView && viewItem == pr-watching",
-          "group": "inline"
-        }
-      ]
     }
   },
   "scripts": {

@@ -1,14 +1,16 @@
-# PR Reviewer - Multi-Platform Code Review Extension
+# PR Hub
 
-AI-powered code review for Pull Requests across **Azure DevOps**, **GitHub**, **GitLab**, and **Bitbucket** using GitHub Copilot.
+AI-powered pull request reviews across **GitHub**, **Azure DevOps**, **GitLab**, and **Bitbucket**.
 
 ## Features
 
+- 🎨 **Visual Tree View**: Browse PRs from all platforms in a unified sidebar panel ⭐ NEW!
 - 🔍 **Multi-Platform Support**: Review PRs from Azure DevOps, GitHub, GitLab, and Bitbucket in one place
-- 🤖 **AI-Powered Reviews**: Leverage GitHub Copilot for intelligent code analysis
+- 📊 **Rich PR Details**: View PR information in an interactive webview with file changes and stats
+- 🤖 **AI-Powered Reviews**: Leverage GitHub Copilot for intelligent code analysis (coming soon)
 - 💾 **Smart Caching**: Multi-tier caching system reduces API calls by 90%+
 - 🔄 **Auto-Sync**: Automatic background synchronization of watched PRs
-- 💬 **Comment Posting**: Post review comments directly to your platform
+- 💬 **Comment Posting**: Post review comments directly to your platform (coming soon)
 - 👁️ **Watch PRs**: Mark important PRs for automatic updates
 - ⚡ **Fast Performance**: Instant PR list loading from local cache
 
@@ -43,13 +45,24 @@ Run `PR Reviewer: Quick Setup` to automatically detect the platform from your gi
 
 ## Usage
 
+### Browse PRs in Tree View ⭐ NEW!
+
+1. Open the **Explorer** sidebar in VS Code
+2. Find the **PR Reviewer** panel
+3. You'll see all your authenticated platforms (Azure DevOps, GitHub, etc.)
+4. Click any PR to view details in an interactive webview
+5. Use the **refresh button** (top-right) to update PR lists
+
 ### Review a PR
 
-1. Open the PR Reviewer sidebar view
-2. Select a PR from any platform
-3. Click "Review" to start AI-powered code review
-4. View inline diagnostics and suggestions
-5. Optionally post comments back to the PR
+1. Click on a PR from the tree view
+2. View PR details including:
+   - Title, status, and author information
+   - Full description
+   - List of changed files with +/- stats
+   - Link to view on original platform
+3. AI-powered code review coming soon!
+4. Comment posting UI coming soon!
 
 ### Watch a PR
 
@@ -143,11 +156,18 @@ src/
 
 ## Contributing
 
-Contributions are welcome! Please see [CONTRIBUTING.md](CONTRIBUTING.md) for details.
+Contributions are welcome! Please open an issue or submit a pull request.
 
 ## License
 
 MIT
+
+## Author
+
+**Chandan Gupta Bhagat**
+- Email: chandan.bhagat@outlook.com
+- Website: [chandanbhagat.com.np](https://chandanbhagat.com.np)
+- GitHub: [thechandanbhagat](https://github.com/thechandanbhagat)
 
 ## Acknowledgments
 
