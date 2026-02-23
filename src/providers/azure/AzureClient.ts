@@ -137,32 +137,44 @@ export class AzureClient {
     }
 
     try {
-      // Get PR iterations (commits)
+      // Get PR iterations with commit info
       const iterations = await this.gitApi.getPullRequestIterations(
         repositoryId,
         pullRequestId,
-        project
+        project,
+        true // includeCommits
       );
 
       if (iterations.length === 0) {
-        return { changeEntries: [] };
+        return { changeEntries: [], fileStats: {} };
       }
 
-      // Get latest iteration
+      // Get the latest iteration
       const latestIteration = iterations[iterations.length - 1];
 
-      // Get changes for this iteration
+      console.log('[AzureClient] Latest iteration:', JSON.stringify(latestIteration, null, 2));
+
+      // Get changes for the latest iteration
       const changes = await this.gitApi.getPullRequestIterationChanges(
         repositoryId,
         pullRequestId,
         latestIteration.id!,
-        project
+        project,
+        undefined, // top
+        undefined, // skip
+        undefined  // compareTo - undefined means compare to base
       );
 
-      console.log('[AzureClient] PR changes raw response:', JSON.stringify(changes, null, 2));
+      console.log('[AzureClient] Change entries count:', changes.changeEntries?.length || 0);
+      
+      // Log a sample change to see structure
+      if (changes.changeEntries && changes.changeEntries.length > 0) {
+        console.log('[AzureClient] Sample change entry:', JSON.stringify(changes.changeEntries[0], null, 2));
+      }
 
       return changes;
     } catch (error) {
+      console.error('[AzureClient] Error getting PR changes:', error);
       throw new Error(`Failed to get file changes: ${error}`);
     }
   }
@@ -196,11 +208,13 @@ export class AzureClient {
 
       if (version === 'current') {
         // Get from source branch (current/modified version)
-        commitId = prAny.sourceRefCommit?.commitId || '';
+        // lastMergeSourceCommit is the correct field for the PR's source HEAD commit
+        commitId = prAny.lastMergeSourceCommit?.commitId || '';
         branchName = prAny.sourceRefName || '';
       } else {
         // Get from target branch (original/base version)
-        commitId = prAny.targetRefCommit?.commitId || '';
+        // lastMergeTargetCommit is the correct field for the PR's target HEAD commit
+        commitId = prAny.lastMergeTargetCommit?.commitId || '';
         branchName = prAny.targetRefName || '';
       }
 
@@ -288,33 +302,25 @@ export class AzureClient {
         if (item.objectId) {
           try {
             console.log('[AzureClient] Fetching blob content for:', item.objectId);
-            const blob = await this.gitApi.getBlobContent(
+            const blobStream = await this.gitApi.getBlobContent(
               repositoryId,
               item.objectId,
               project
             );
 
-            console.log('[AzureClient] Blob retrieved, type:', typeof blob);
+            // getBlobContent returns a NodeJS.ReadableStream — consume it into a string
+            const content = await new Promise<string>((resolve, reject) => {
+              const chunks: Buffer[] = [];
+              (blobStream as any).on('data', (chunk: Buffer | string) => {
+                chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+              });
+              (blobStream as any).on('end', () => resolve(Buffer.concat(chunks).toString('utf-8')));
+              (blobStream as any).on('error', reject);
+            });
 
-            if (blob) {
-              // The blob might be returned as a string or as a stream
-              if (typeof blob === 'string') {
-                return blob;
-              }
-              // If it's a stream-like object, try to convert it
-              if (blob instanceof Buffer) {
-                return blob.toString('utf-8');
-              }
-              // Try to get the content property
-              if ((blob as any).content) {
-                return (blob as any).content;
-              }
-              console.log('[AzureClient] Blob type not recognized, returning stringified:', Object.keys(blob || {}));
-              return JSON.stringify(blob, null, 2);
-            }
+            return content;
           } catch (blobError) {
             console.warn(`[AzureClient] Failed to get blob content for ${normalizedPath}:`, blobError);
-            // If blob fetch fails, return a message indicating the file exists but content couldn't be retrieved
             return `// File content could not be retrieved via API\n// This may be a limitation of the Azure DevOps API connection\n// Path: ${normalizedPath}`;
           }
         }
@@ -331,6 +337,83 @@ export class AzureClient {
       }
     } catch (error) {
       throw new Error(`Failed to get file content: ${error}`);
+    }
+  }
+
+  /**
+   * Get pull request commits
+   */
+  public async getPullRequestCommits(
+    project: string,
+    repositoryId: string,
+    pullRequestId: number
+  ): Promise<any[]> {
+    if (!this.gitApi) {
+      throw new Error('Client not initialized');
+    }
+
+    try {
+      const commits = await this.gitApi.getPullRequestCommits(
+        repositoryId,
+        pullRequestId,
+        project
+      );
+
+      console.log('[AzureClient] PR commits retrieved:', commits?.length || 0);
+      return commits || [];
+    } catch (error) {
+      console.error('[AzureClient] Failed to get commits:', error);
+      throw new Error(`Failed to get pull request commits: ${error}`);
+    }
+  }
+
+  /**
+   * Get file diff between two commits
+   */
+  public async getFileDiff(
+    project: string,
+    repositoryId: string,
+    pullRequestId: number,
+    filePath: string
+  ): Promise<any> {
+    if (!this.gitApi) {
+      throw new Error('Client not initialized');
+    }
+
+    try {
+      // Get iterations to find the base and target commits
+      const iterations = await this.gitApi.getPullRequestIterations(
+        repositoryId,
+        pullRequestId,
+        project,
+        true // includeCommits
+      );
+
+      if (!iterations || iterations.length === 0) {
+        return null;
+      }
+
+      const latestIteration = iterations[iterations.length - 1];
+      
+      // Get the diff for this file in the iteration
+      const changes = await this.gitApi.getPullRequestIterationChanges(
+        repositoryId,
+        pullRequestId,
+        latestIteration.id!,
+        project
+      );
+
+      // Find the specific file change
+      const fileChange = changes.changeEntries?.find((change: any) => {
+        const path = change.item?.path || change.originalPath;
+        return path === filePath || path === '/' + filePath;
+      });
+
+      console.log('[AzureClient] File diff for', filePath, ':', fileChange ? 'found' : 'not found');
+      return fileChange;
+    } catch (error) {
+      console.error('[AzureClient] Failed to get file diff:', error);
+      return null;
     }
   }
 
