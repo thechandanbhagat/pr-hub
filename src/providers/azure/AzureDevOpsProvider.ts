@@ -13,7 +13,9 @@ import {
   RepositoryInfo,
   Identity,
   Reviewer,
-  ChangeType
+  ChangeType,
+  Commit,
+  DiffHunk
 } from '../base/types';
 import { AzureAuthManager } from './AzureAuthManager';
 import { AzureClient } from './AzureClient';
@@ -228,7 +230,16 @@ export class AzureDevOpsProvider extends BasePlatformProvider {
 
       const azurePR = await this.client.getPullRequest(project, repository.id, numericId);
 
-      return this.mapToPRDetails(azurePR, repository);
+      // Fetch commits
+      let commits: any[] = [];
+      try {
+        commits = await this.client.getPullRequestCommits(project, repository.id, numericId);
+        console.log('[AzureDevOpsProvider] Fetched', commits.length, 'commits for PR', numericId);
+      } catch (error) {
+        console.warn('[AzureDevOpsProvider] Failed to fetch commits:', error);
+      }
+
+      return this.mapToPRDetails(azurePR, repository, commits);
     } catch (error) {
       this.handleError('get PR details', error);
     }
@@ -243,13 +254,27 @@ export class AzureDevOpsProvider extends BasePlatformProvider {
       const numericId = typeof prId === 'string' ? parseInt(prId, 10) : prId;
       const { project, repository } = await this.getProjectAndRepo();
 
-      const changes = await this.client.getPullRequestChanges(project, repository.id, numericId);
+      const result = await this.client.getPullRequestChanges(project, repository.id, numericId);
+      const changeEntries = result.changeEntries || [];
 
-      console.log('[AzureDevOpsProvider] Raw changeEntries:', JSON.stringify(changes.changeEntries || [], null, 2));
+      console.log('[AzureDevOpsProvider] Processing', changeEntries.length, 'file changes');
 
-      const mappedChanges = this.mapToFileChanges(changes.changeEntries || []);
+      // Process changes with content-based diff computation
+      const mappedChanges = await this.computeFileChangesWithDiff(
+        changeEntries, 
+        numericId, 
+        project, 
+        repository.id
+      );
 
-      console.log('[AzureDevOpsProvider] Mapped file changes:', mappedChanges.map(f => ({ path: f.path, changeType: f.changeType })));
+      const totalAdditions = mappedChanges.reduce((sum, f) => sum + f.additions, 0);
+      const totalDeletions = mappedChanges.reduce((sum, f) => sum + f.deletions, 0);
+
+      console.log('[AzureDevOpsProvider] File changes summary:', {
+        files: mappedChanges.length,
+        totalAdditions,
+        totalDeletions
+      });
 
       return mappedChanges;
     } catch (error) {
@@ -470,48 +495,253 @@ export class AzureDevOpsProvider extends BasePlatformProvider {
     };
   }
 
-  private mapToPRDetails(azurePR: GitPullRequest, repository: RepositoryInfo): PRDetails {
+  private mapToPRDetails(azurePR: GitPullRequest, repository: RepositoryInfo, commits?: any[]): PRDetails {
     const summary = this.mapToPRSummary(azurePR, repository);
+
+    // Use description from PR, fallback to title if empty
+    const description = azurePR.description || azurePR.title || 'No description provided';
 
     return {
       ...summary,
-      description: azurePR.description || '',
+      description,
       sourceBranch: azurePR.sourceRefName || '',
       targetBranch: azurePR.targetRefName || '',
       reviewers: (azurePR.reviewers || []).map(r => this.mapReviewer(r)),
       labels: azurePR.labels?.map(l => l.name!) || [],
-      isDraft: azurePR.isDraft || false
+      isDraft: azurePR.isDraft || false,
+      commits: commits ? commits.map(c => this.mapCommit(c)) : []
     };
   }
 
-  private mapToFileChanges(changeEntries: any[]): FileChange[] {
-    return changeEntries
-      .filter(change => {
-        // Include changes that have a path (item.path, originalPath, or sourceServerItem)
-        return (change.item?.path) || change.originalPath || change.sourceServerItem;
-      })
-      .map(change => {
-        // Priority: item.path > originalPath > sourceServerItem
-        const filePath = change.item?.path || change.originalPath || change.sourceServerItem;
+  private async computeFileChangesWithDiff(
+    changeEntries: any[],
+    prId: number,
+    project: string,
+    repositoryId: string
+  ): Promise<FileChange[]> {
+    const results: FileChange[] = [];
 
-        console.log('[AzureDevOpsProvider] File change details:', {
-          filePath,
-          'item.path': change.item?.path,
-          originalPath: change.originalPath,
-          sourceServerItem: change.sourceServerItem,
-          changeType: change.changeType,
-          fullChangeObject: change
-        });
+    for (const change of changeEntries) {
+      const filePath = change.item?.path || change.originalPath || change.sourceServerItem;
+      if (!filePath) {
+        continue;
+      }
 
-        return {
-          path: filePath,
-          changeType: this.mapChangeType(change.changeType),
-          originalPath: change.originalPath !== filePath ? change.originalPath : undefined,
-          additions: change.additions || 0,
-          deletions: change.deletions || 0,
-          diff: []
-        };
+      const changeType = this.mapChangeType(change.changeType);
+      let additions = 0;
+      let deletions = 0;
+
+      let originalContent = '';
+      let currentContent = '';
+      let diff: DiffHunk[] = [];
+
+      try {
+        // Get both versions of the file and compute diff
+        if (changeType === 'add') {
+          // New file - all lines are additions
+          currentContent = await this.client.getFileContent(project, repositoryId, prId, filePath, 'current');
+          if (currentContent && !currentContent.startsWith('// File')) {
+            additions = currentContent.split('\n').length;
+          }
+        } else if (changeType === 'delete') {
+          // Deleted file - all lines are deletions
+          originalContent = await this.client.getFileContent(project, repositoryId, prId, filePath, 'original');
+          if (originalContent && !originalContent.startsWith('// File')) {
+            deletions = originalContent.split('\n').length;
+          }
+        } else {
+          // Modified or renamed file - compute diff
+          [originalContent, currentContent] = await Promise.all([
+            this.client.getFileContent(project, repositoryId, prId, filePath, 'original').catch(() => ''),
+            this.client.getFileContent(project, repositoryId, prId, filePath, 'current').catch(() => '')
+          ]);
+
+          if (originalContent && currentContent &&
+              !originalContent.startsWith('// File') &&
+              !currentContent.startsWith('// File')) {
+            const diffStats = this.computeSimpleDiff(originalContent, currentContent);
+            additions = diffStats.additions;
+            deletions = diffStats.deletions;
+          }
+        }
+
+        // Build diff hunks from actual file content (used by AI analysis)
+        if (originalContent || currentContent) {
+          diff = this.buildDiffHunks(originalContent, currentContent, changeType);
+        }
+      } catch (err) {
+        console.warn('[AzureDevOpsProvider] Error computing diff for', filePath, ':', err);
+      }
+
+      results.push({
+        path: filePath,
+        changeType,
+        originalPath: change.originalPath !== filePath ? change.originalPath : undefined,
+        additions,
+        deletions,
+        diff
       });
+    }
+
+    return results;
+  }
+
+  /**
+   * Compute line-by-line diff using Myers diff algorithm (LCS-based)
+   * Returns proper addition/deletion counts like `git diff --stat`
+   */
+  private computeSimpleDiff(original: string, current: string): { additions: number; deletions: number } {
+    const originalLines = original.split('\n');
+    const currentLines = current.split('\n');
+
+    const m = originalLines.length;
+    const n = currentLines.length;
+
+    // Build LCS table
+    const lcs: number[][] = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+    for (let i = 1; i <= m; i++) {
+      for (let j = 1; j <= n; j++) {
+        if (originalLines[i - 1] === currentLines[j - 1]) {
+          lcs[i][j] = lcs[i - 1][j - 1] + 1;
+        } else {
+          lcs[i][j] = Math.max(lcs[i - 1][j], lcs[i][j - 1]);
+        }
+      }
+    }
+
+    // Trace back through LCS to count additions and deletions
+    let additions = 0;
+    let deletions = 0;
+    let i = m;
+    let j = n;
+
+    while (i > 0 || j > 0) {
+      if (i > 0 && j > 0 && originalLines[i - 1] === currentLines[j - 1]) {
+        i--;
+        j--;
+      } else if (j > 0 && (i === 0 || lcs[i][j - 1] >= lcs[i - 1][j])) {
+        additions++;
+        j--;
+      } else {
+        deletions++;
+        i--;
+      }
+    }
+
+    return { additions, deletions };
+  }
+
+  private buildDiffHunks(originalContent: string, currentContent: string, changeType: string): DiffHunk[] {
+    if (changeType === 'add') {
+      // Entire file is new
+      const lines = currentContent.split('\n');
+      return [{
+        oldStart: 0,
+        oldLines: 0,
+        newStart: 1,
+        newLines: lines.length,
+        header: `@@ -0,0 +1,${lines.length} @@`,
+        lines: lines.map((content, i) => ({ type: 'add' as const, newLineNumber: i + 1, content }))
+      }];
+    }
+
+    if (changeType === 'delete') {
+      // Entire file deleted
+      const lines = originalContent.split('\n');
+      return [{
+        oldStart: 1,
+        oldLines: lines.length,
+        newStart: 0,
+        newLines: 0,
+        header: `@@ -1,${lines.length} +0,0 @@`,
+        lines: lines.map((content, i) => ({ type: 'delete' as const, oldLineNumber: i + 1, content }))
+      }];
+    }
+
+    // For edits/renames: generate hunks using LCS traceback
+    const originalLines = originalContent.split('\n');
+    const currentLines = currentContent.split('\n');
+    const m = originalLines.length;
+    const n = currentLines.length;
+
+    // Build LCS table
+    const lcs: number[][] = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+    for (let i = 1; i <= m; i++) {
+      for (let j = 1; j <= n; j++) {
+        if (originalLines[i - 1] === currentLines[j - 1]) {
+          lcs[i][j] = lcs[i - 1][j - 1] + 1;
+        } else {
+          lcs[i][j] = Math.max(lcs[i - 1][j], lcs[i][j - 1]);
+        }
+      }
+    }
+
+    // Traceback to get diff operations
+    type DiffOp = { type: 'context' | 'add' | 'delete'; oldLine?: number; newLine?: number; content: string };
+    const ops: DiffOp[] = [];
+    let i = m;
+    let j = n;
+
+    while (i > 0 || j > 0) {
+      if (i > 0 && j > 0 && originalLines[i - 1] === currentLines[j - 1]) {
+        ops.unshift({ type: 'context', oldLine: i, newLine: j, content: originalLines[i - 1] });
+        i--;
+        j--;
+      } else if (j > 0 && (i === 0 || lcs[i][j - 1] >= lcs[i - 1][j])) {
+        ops.unshift({ type: 'add', newLine: j, content: currentLines[j - 1] });
+        j--;
+      } else {
+        ops.unshift({ type: 'delete', oldLine: i, content: originalLines[i - 1] });
+        i--;
+      }
+    }
+
+    // Group into hunks (changes within 3 lines of context)
+    const CONTEXT = 3;
+    const hunks: DiffHunk[] = [];
+    let hunkStart = -1;
+
+    for (let idx = 0; idx < ops.length; idx++) {
+      if (ops[idx].type !== 'context') {
+        // Start a new hunk if needed (include up to CONTEXT lines before)
+        if (hunkStart === -1) {
+          hunkStart = Math.max(0, idx - CONTEXT);
+        }
+        // Extend hunk to include up to CONTEXT lines after
+        const hunkEnd = Math.min(ops.length - 1, idx + CONTEXT);
+
+        // Merge with next change if close enough
+        let nextChange = -1;
+        for (let k = idx + 1; k <= hunkEnd + CONTEXT && k < ops.length; k++) {
+          if (ops[k].type !== 'context') { nextChange = k; break; }
+        }
+        if (nextChange === -1) {
+          // Emit this hunk
+          const slice = ops.slice(hunkStart, hunkEnd + 1);
+          const firstOld = slice.find(o => o.oldLine)?.oldLine || 1;
+          const firstNew = slice.find(o => o.newLine)?.newLine || 1;
+          const oldCount = slice.filter(o => o.type !== 'add').length;
+          const newCount = slice.filter(o => o.type !== 'delete').length;
+          hunks.push({
+            oldStart: firstOld,
+            oldLines: oldCount,
+            newStart: firstNew,
+            newLines: newCount,
+            header: `@@ -${firstOld},${oldCount} +${firstNew},${newCount} @@`,
+            lines: slice.map(o => ({
+              type: o.type,
+              oldLineNumber: o.oldLine,
+              newLineNumber: o.newLine,
+              content: o.content
+            }))
+          });
+          hunkStart = -1;
+          idx = hunkEnd;
+        }
+      }
+    }
+
+    return hunks;
   }
 
   private mapIdentity(azureIdentity: any): Identity {
@@ -576,5 +806,20 @@ export class AzureDevOpsProvider extends BasePlatformProvider {
       case -5: return 'rejected'; // Waiting for author
       default: return 'pending';
     }
+  }
+
+  private mapCommit(azureCommit: any): Commit {
+    return {
+      id: azureCommit.commitId || '',
+      message: azureCommit.comment || azureCommit.message || 'No commit message',
+      author: {
+        id: azureCommit.author?.email || azureCommit.committer?.email || '',
+        displayName: azureCommit.author?.name || azureCommit.committer?.name || 'Unknown',
+        email: azureCommit.author?.email || azureCommit.committer?.email,
+        avatarUrl: undefined
+      },
+      timestamp: this.parseDate(azureCommit.author?.date || azureCommit.committer?.date),
+      url: azureCommit.url
+    };
   }
 }
