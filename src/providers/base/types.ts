@@ -58,6 +58,17 @@ export interface PRSummary {
 }
 
 /**
+ * Commit information
+ */
+export interface Commit {
+  id: string;
+  message: string;
+  author: Identity;
+  timestamp: Date;
+  url?: string;
+}
+
+/**
  * Full Pull Request details
  */
 export interface PRDetails extends PRSummary {
@@ -67,6 +78,7 @@ export interface PRDetails extends PRSummary {
   reviewers: Reviewer[];
   labels?: string[];
   isDraft?: boolean;
+  commits?: Commit[];
 }
 
 /**
