@@ -337,6 +337,48 @@ export class PRDetailsPanel {
             color: var(--vscode-button-foreground);
             font-weight: 500;
           }
+          .commit-list {
+            list-style: none;
+            padding: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+          }
+          .commit-item {
+            padding: 12px;
+            background: var(--vscode-list-inactiveSelectionBackground);
+            border-radius: 4px;
+            border-left: 3px solid var(--vscode-textLink-foreground);
+          }
+          .commit-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 8px;
+          }
+          .commit-author {
+            font-weight: 500;
+            color: var(--vscode-textLink-foreground);
+          }
+          .commit-date {
+            font-size: 0.85em;
+            color: var(--vscode-descriptionForeground);
+          }
+          .commit-message {
+            font-family: var(--vscode-editor-font-family);
+            font-size: 0.9em;
+            margin-bottom: 6px;
+            white-space: pre-wrap;
+          }
+          .commit-id {
+            font-family: var(--vscode-editor-font-family);
+            font-size: 0.8em;
+            color: var(--vscode-descriptionForeground);
+            background: var(--vscode-textCodeBlock-background);
+            padding: 2px 6px;
+            border-radius: 3px;
+            display: inline-block;
+          }
           .action-buttons {
             display: flex;
             gap: 12px;
@@ -412,6 +454,24 @@ export class PRDetailsPanel {
         </div>
         ` : ''}
 
+        ${details.commits && details.commits.length > 0 ? `
+        <div class="section">
+          <h2>Commits (${details.commits.length})</h2>
+          <ul class="commit-list">
+            ${details.commits.map(commit => `
+              <li class="commit-item">
+                <div class="commit-header">
+                  <span class="commit-author">${this.escapeHtml(commit.author.displayName)}</span>
+                  <span class="commit-date">${commit.timestamp.toLocaleString()}</span>
+                </div>
+                <div class="commit-message">${this.escapeHtml(commit.message)}</div>
+                <div class="commit-id">${commit.id.substring(0, 7)}</div>
+              </li>
+            `).join('')}
+          </ul>
+        </div>
+        ` : ''}
+
         <div class="section">
           <h2>Files Changed (${files.length})</h2>
           <div class="stats-summary">
@@ -427,8 +487,8 @@ export class PRDetailsPanel {
                   <span class="file-path">${this.escapeHtml(file.path)}</span>
                 </div>
                 <div class="file-stats">
-                  ${file.additions ? `<span class="additions">+${file.additions}</span>` : ''}
-                  ${file.deletions ? `<span class="deletions">-${file.deletions}</span>` : ''}
+                  <span class="additions">+${file.additions}</span>
+                  <span class="deletions">-${file.deletions}</span>
                 </div>
               </li>
             `).join('')}
