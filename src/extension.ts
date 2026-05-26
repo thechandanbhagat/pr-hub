@@ -6,9 +6,13 @@ import { PRCacheManager } from './cache/PRCacheManager';
 import { SyncScheduler } from './cache/SyncScheduler';
 import { IPlatformProvider } from './providers/base';
 import { CacheConfig, PRSummary } from './providers/base/types';
-import { MultiPlatformTreeProvider } from './ui/MultiPlatformTreeProvider';
+import { MultiPlatformTreeProvider, PRTreeItem } from './ui/MultiPlatformTreeProvider';
 import { PRDetailsPanel } from './ui/PRDetailsPanel';
-import { CopilotService } from './ai/CopilotService';
+import { AIReviewPanel } from './ui/AIReviewPanel';
+import { AISettingsPanel } from './ui/AISettingsPanel';
+import { CopilotService, SECRET_GITHUB_TOKEN, SECRET_OPENAI_KEY } from './ai/CopilotService';
+import { detectGitHubCLI, detectGitHubRepo, detectAzureCLI, detectAzureDevOpsOrg } from './utils/CliAuthDetector';
+import { ReviewLogger } from './utils/ReviewLogger';
 
 /**
  * Extension activation
@@ -42,6 +46,9 @@ export async function activate(context: vscode.ExtensionContext) {
     console.log('[Extension] Initializing cache manager...');
     const cacheManager = new PRCacheManager(database, cacheConfig);
 
+    // Give CopilotService access to SecretStorage so API keys are encrypted
+    CopilotService.getInstance().setSecrets(context.secrets);
+
     // Initialize providers
     console.log('[Extension] Initializing providers...');
     const providers = new Map<string, IPlatformProvider>();
@@ -56,14 +63,6 @@ export async function activate(context: vscode.ExtensionContext) {
     // Restore saved authentication
     console.log('[Extension] Attempting to restore saved authentication...');
     const restored = await restoreSavedAuth(providers);
-
-    // If authentication was restored, refresh the tree to load data
-    if (restored) {
-      console.log('[Extension] Restored authentication detected, refreshing tree...');
-      setTimeout(() => {
-        treeProvider.refreshAll();
-      }, 1000); // Wait 1 second before refreshing to let UI settle
-    }
 
     // Initialize sync scheduler
     console.log('[Extension] Initializing sync scheduler...');
@@ -85,6 +84,13 @@ export async function activate(context: vscode.ExtensionContext) {
 
     context.subscriptions.push(treeView);
     console.log('[Extension] Tree view initialized');
+
+    // If authentication was restored, refresh the tree to load data
+    if (restored) {
+      console.log('[Extension] Restored authentication detected, refreshing tree...');
+      const TREE_SETTLE_DELAY_MS = 1000;
+      setTimeout(() => { treeProvider.refreshAll(); }, TREE_SETTLE_DELAY_MS);
+    }
 
     // Register commands
     console.log('[Extension] Registering commands...');
@@ -134,7 +140,8 @@ async function handleAIConfigurationNeeded(copilotService: CopilotService): Prom
     });
     if (token) {
       await config.update('provider', 'github-models', vscode.ConfigurationTarget.Global);
-      await config.update('githubToken', token, vscode.ConfigurationTarget.Global);
+      await copilotService.saveSecret(SECRET_GITHUB_TOKEN, token);
+      copilotService.resetProvider();
       vscode.window.showInformationMessage('GitHub Models configured! Try AI Review again.');
     }
   } else if (choice === 'Use OpenAI') {
@@ -145,7 +152,8 @@ async function handleAIConfigurationNeeded(copilotService: CopilotService): Prom
     });
     if (apiKey) {
       await config.update('provider', 'openai', vscode.ConfigurationTarget.Global);
-      await config.update('openaiApiKey', apiKey, vscode.ConfigurationTarget.Global);
+      await copilotService.saveSecret(SECRET_OPENAI_KEY, apiKey);
+      copilotService.resetProvider();
       vscode.window.showInformationMessage('OpenAI configured! Try AI Review again.');
     }
   } else if (choice === 'Use GitHub Copilot Chat') {
@@ -207,10 +215,26 @@ function registerCommands(
   syncScheduler: SyncScheduler,
   treeProvider: MultiPlatformTreeProvider
 ) {
+  // AI Settings panel
+  context.subscriptions.push(
+    vscode.commands.registerCommand('prReviewer.openAISettings', () => {
+      AISettingsPanel.createOrShow(context.secrets);
+    })
+  );
+
   // Refresh Tree View
   context.subscriptions.push(
     vscode.commands.registerCommand('prReviewer.refresh', () => {
       treeProvider.refreshAll();
+    })
+  );
+
+  // Refresh a single platform instance
+  context.subscriptions.push(
+    vscode.commands.registerCommand('prReviewer.refreshPlatform', (item: PRTreeItem) => {
+      if (item?.platformType) {
+        treeProvider.refreshPlatform(item.platformType);
+      }
     })
   );
 
@@ -249,7 +273,12 @@ function registerCommands(
         (provider as any).setDefaultRepository(prSummary.repository);
       }
 
-      await PRDetailsPanel.createOrShow(context.extensionUri, provider, prSummary);
+      // For GitHub, set the repository context so getPRDetails knows which owner/repo to use
+      if (prSummary.platformType === 'github' && prSummary.repository) {
+        (provider as GitHubProvider).setDefaultRepository(prSummary.repository);
+      }
+
+      await PRDetailsPanel.createOrShow(context.extensionUri, provider, prSummary, cacheManager);
     })
   );
 
@@ -437,94 +466,50 @@ function registerCommands(
         targetPR = selected.pr;
       }
 
-      // Perform AI review
-      await vscode.window.withProgress(
-        {
-          location: vscode.ProgressLocation.Notification,
-          title: `AI Reviewing PR #${targetPR.id}...`,
-          cancellable: false
-        },
-        async (progress) => {
+      // Open the review panel immediately (shows activity log while waiting)
+      const provider = providers.get(targetPR!.platformType);
+      if (!provider) return;
+
+      if (targetPR!.platformType === 'azure-devops' && targetPR!.repository) {
+        (provider as any).setDefaultRepository(targetPR!.repository);
+      }
+      if (targetPR!.platformType === 'github' && targetPR!.repository) {
+        (provider as GitHubProvider).setDefaultRepository(targetPR!.repository);
+      }
+
+      const reviewPanel = AIReviewPanel.createOrShow(
+        context.extensionUri,
+        `AI Review: PR #${targetPR!.id}`
+      );
+      reviewPanel.startLogging();
+      ReviewLogger.show(); // reveal Output → PR Hub so the user can see debug logs
+
+      // Fetch details + run review; VS Code progress notification shows while waiting
+      vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: `AI Review: PR #${targetPR!.id}…`, cancellable: false },
+        async () => {
           try {
-            const provider = providers.get(targetPR!.platformType);
-            if (!provider) return;
-
-            // Set repository context for Azure DevOps
-            if (targetPR!.platformType === 'azure-devops' && targetPR!.repository) {
-              (provider as any).setDefaultRepository(targetPR!.repository);
-            }
-
-            progress.report({ increment: 20, message: 'Fetching PR details...' });
+            ReviewLogger.log('Fetching PR details…', 'info');
             const details = await provider.getPRDetails(targetPR!.id);
+            ReviewLogger.log(`PR: "${details.title}"`, 'info');
 
-            progress.report({ increment: 20, message: 'Fetching file changes...' });
+            ReviewLogger.log('Fetching file changes…', 'info');
             const files = await provider.getFileChanges(targetPR!.id);
+            ReviewLogger.log(`Files: ${files.length}`, 'info');
 
-            progress.report({ increment: 20, message: 'Running AI analysis...' });
-            const review = await copilotService.reviewPR(details, files);
-
-            progress.report({ increment: 40, message: 'Review complete!' });
-
-            // Show results
-            const issueCount = review.issues.length;
-            const errorCount = review.issues.filter(i => i.severity === 'error').length;
-            const warningCount = review.issues.filter(i => i.severity === 'warning').length;
-
-            const result = await vscode.window.showInformationMessage(
-              `AI Review Complete: ${issueCount} issues found (${errorCount} errors, ${warningCount} warnings)`,
-              'View Details',
-              'Post Comments'
-            );
-
-            if (result === 'View Details') {
-              // Show review in output channel
-              const output = vscode.window.createOutputChannel('PR Review - AI');
-              output.clear();
-              output.appendLine(`AI Review for PR #${targetPR!.id}: ${details.title}`);
-              output.appendLine('='.repeat(80));
-              output.appendLine('');
-              output.appendLine('SUMMARY:');
-              output.appendLine(review.summary);
-              output.appendLine('');
-              output.appendLine('ISSUES:');
-              review.issues.forEach(issue => {
-                output.appendLine(`[${issue.severity.toUpperCase()}] Line ${issue.line}: ${issue.message}`);
-              });
-              output.show();
-            } else if (result === 'Post Comments') {
-              // TODO: Implement posting comments to PR
-              vscode.window.showInformationMessage('Comment posting will be implemented soon!');
-            }
-          } catch (error: any) {
-            const errorMsg = error.message || 'Unknown error';
-
-            // Check if it's a Copilot-related error
-            if (errorMsg.includes('Copilot') || errorMsg.includes('No models available')) {
-              const choice = await vscode.window.showErrorMessage(
-                `AI Review failed: ${errorMsg}\n\nWould you like to try a different AI provider?`,
-                'Try GitHub Models (Free)',
-                'Configure Settings',
-                'Cancel'
-              );
-
-              if (choice === 'Try GitHub Models (Free)') {
-                const config = vscode.workspace.getConfiguration('prReviewer.ai');
-                const token = await vscode.window.showInputBox({
-                  prompt: 'Enter your GitHub Personal Access Token (classic with read:packages scope)',
-                  password: true,
-                  placeHolder: 'ghp_...'
-                });
-                if (token) {
-                  await config.update('provider', 'github-models', vscode.ConfigurationTarget.Global);
-                  await config.update('githubToken', token, vscode.ConfigurationTarget.Global);
-                  vscode.window.showInformationMessage('GitHub Models configured! Please try AI Review again.');
-                }
-              } else if (choice === 'Configure Settings') {
-                vscode.commands.executeCommand('workbench.action.openSettings', 'prReviewer.ai');
+            const markdown = await copilotService.getReviewMarkdown(details, files);
+            reviewPanel.show(markdown);
+          } catch (err: any) {
+            const msg = err.message || 'Unknown error';
+            reviewPanel.error(msg);
+            vscode.window.showErrorMessage(
+              `AI Review failed: ${msg}`,
+              'Open AI Settings'
+            ).then(choice => {
+              if (choice === 'Open AI Settings') {
+                vscode.commands.executeCommand('prReviewer.openAISettings');
               }
-            } else {
-              vscode.window.showErrorMessage(`AI Review failed: ${errorMsg}`);
-            }
+            });
           }
         }
       );
@@ -544,82 +529,115 @@ async function configurePlatform(
   if (!provider) return;
 
   if (platform === 'azure-devops') {
-    const organization = await vscode.window.showInputBox({
-      prompt: 'Enter Azure DevOps organization URL',
-      placeHolder: 'https://dev.azure.com/myorg or myorg',
-      ignoreFocusOut: true,
-      validateInput: (value) => {
-        return value.trim() ? null : 'Organization URL is required';
-      }
-    });
-
-    if (!organization) {
-      vscode.window.showWarningMessage('Configuration cancelled');
-      return;
-    }
-
-    const token = await vscode.window.showInputBox({
-      prompt: 'Enter Personal Access Token (PAT)',
-      password: true,
-      ignoreFocusOut: true,
-      validateInput: (value) => {
-        if (!value || value.trim().length === 0) return 'Token is required';
-        return null;
-      }
-    });
-
-    if (!token) {
-      vscode.window.showWarningMessage('Configuration cancelled');
-      return;
-    }
-
-    try {
-      await provider.authenticate({
-        method: 'pat',
-        token,
-        organization
-      } as any);
-
-      vscode.window.showInformationMessage(`✅ Successfully authenticated with ${provider.displayName}`);
-
-      // Refresh tree view - will load all repositories
-      await treeProvider.refreshPlatform('azure-devops');
-    } catch (error: any) {
-      vscode.window.showErrorMessage(`Failed to authenticate: ${error.message}`);
-    }
-  } else if (platform === 'github') {
-    const token = await vscode.window.showInputBox({
-      prompt: 'Enter GitHub Personal Access Token (starts with ghp_ or github_pat_)',
-      password: true,
-      placeHolder: 'ghp_...',
-      ignoreFocusOut: true,
-      validateInput: (value) => {
-        if (!value) return 'Token is required';
-        if (!value.startsWith('ghp_') && !value.startsWith('github_pat_')) {
-          return 'Invalid GitHub PAT format. Should start with ghp_ or github_pat_';
+    // Try az CLI silently first
+    await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Window, title: 'Detecting Azure DevOps CLI...' },
+      async () => {
+        const [cli, org] = await Promise.all([detectAzureCLI(), detectAzureDevOpsOrg()]);
+        if (cli && org) {
+          try {
+            await provider.authenticate({ method: 'cli', token: cli.token, organization: org } as any);
+            vscode.window.showInformationMessage(`✅ Connected to Azure DevOps via az CLI (${org})`);
+            await treeProvider.refreshPlatform('azure-devops');
+            return;
+          } catch (err) {
+            console.warn('[configurePlatform] az CLI auth failed, falling back to manual:', err);
+          }
         }
-        return null;
+
+        // Fall back to manual input
+        const organization = await vscode.window.showInputBox({
+          prompt: 'Enter Azure DevOps organization URL',
+          placeHolder: 'https://dev.azure.com/myorg or myorg',
+          ignoreFocusOut: true,
+          validateInput: (value) => (value.trim() ? null : 'Organization URL is required')
+        });
+
+        if (!organization) {
+          vscode.window.showWarningMessage('Configuration cancelled');
+          return;
+        }
+
+        const token = await vscode.window.showInputBox({
+          prompt: 'Enter Personal Access Token (PAT)',
+          password: true,
+          ignoreFocusOut: true,
+          validateInput: (value) => (!value || value.trim().length === 0 ? 'Token is required' : null)
+        });
+
+        if (!token) {
+          vscode.window.showWarningMessage('Configuration cancelled');
+          return;
+        }
+
+        try {
+          await provider.authenticate({ method: 'pat', token, organization } as any);
+          vscode.window.showInformationMessage(`✅ Successfully authenticated with ${provider.displayName}`);
+          await treeProvider.refreshPlatform('azure-devops');
+        } catch (error: any) {
+          vscode.window.showErrorMessage(`Failed to authenticate: ${error.message}`);
+        }
       }
-    });
+    );
+  } else if (platform === 'github') {
+    const githubProvider = provider as GitHubProvider;
 
-    if (!token) {
-      vscode.window.showWarningMessage('Configuration cancelled');
-      return;
-    }
+    // Helper: silently detect repo from git remote and apply defaults (best-effort)
+    const applyGitHubDefaults = async () => {
+      const repoInfo = await detectGitHubRepo();
+      if (repoInfo) {
+        githubProvider.setDefaults(repoInfo.owner, repoInfo.repo);
+      }
+      // If no GitHub remote detected, multi-repo search will handle listing PRs
+    };
 
-    try {
-      await provider.authenticate({
-        method: 'pat',
-        token
-      });
+    // Try gh CLI silently first
+    await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Window, title: 'Detecting GitHub CLI...' },
+      async () => {
+        const cli = await detectGitHubCLI();
+        if (cli) {
+          try {
+            await githubProvider.authenticate({ method: 'cli', token: cli.token });
+            await applyGitHubDefaults();
+            vscode.window.showInformationMessage('✅ Connected to GitHub via gh CLI');
+            treeProvider.refreshPlatform('github');
+            return;
+          } catch (err) {
+            console.warn('[configurePlatform] gh CLI auth failed, falling back to manual:', err);
+          }
+        }
 
-      vscode.window.showInformationMessage(`✅ Successfully authenticated with ${provider.displayName}`);
+        // Fall back to manual PAT input
+        const token = await vscode.window.showInputBox({
+          prompt: 'Enter GitHub Personal Access Token (starts with ghp_ or github_pat_)',
+          password: true,
+          placeHolder: 'ghp_...',
+          ignoreFocusOut: true,
+          validateInput: (value) => {
+            if (!value) return 'Token is required';
+            if (!value.startsWith('ghp_') && !value.startsWith('github_pat_')) {
+              return 'Invalid GitHub PAT format. Should start with ghp_ or github_pat_';
+            }
+            return null;
+          }
+        });
 
-      // Refresh tree view after authentication
-      treeProvider.refreshPlatform('github');
-    } catch (error: any) {
-      vscode.window.showErrorMessage(`Failed to authenticate: ${error.message}`);
-    }
+        if (!token) {
+          vscode.window.showWarningMessage('Configuration cancelled');
+          return;
+        }
+
+        try {
+          await githubProvider.authenticate({ method: 'pat', token });
+          await applyGitHubDefaults();
+          vscode.window.showInformationMessage(`✅ Successfully authenticated with ${githubProvider.displayName}`);
+          treeProvider.refreshPlatform('github');
+        } catch (error: any) {
+          vscode.window.showErrorMessage(`Failed to authenticate: ${error.message}`);
+        }
+      }
+    );
   }
 }
 
@@ -675,19 +693,23 @@ async function showPRDetails(platformType: string, prId: string, providers: Map<
       {}
     );
 
+    const escHtml = (s: string) =>
+      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
     panel.webview.html = `
       <!DOCTYPE html>
       <html>
         <head>
           <meta charset="UTF-8">
+          <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';">
           <style>
             body { padding: 20px; font-family: var(--vscode-font-family); }
             h1 { color: var(--vscode-editor-foreground); }
-            pre { background: var(--vscode-editor-background); padding: 10px; }
+            pre { background: var(--vscode-editor-background); padding: 10px; white-space: pre-wrap; }
           </style>
         </head>
         <body>
-          <pre>${details}</pre>
+          <pre>${escHtml(details)}</pre>
         </body>
       </html>
     `;
@@ -711,6 +733,15 @@ async function restoreSavedAuth(providers: Map<string, IPlatformProvider>): Prom
       if (restored) {
         console.log(`[Extension] Restored authentication for ${key}`);
         anyRestored = true;
+
+        // For GitHub, auto-detect and apply repo defaults from git remote
+        if (key === 'github') {
+          const repoInfo = await detectGitHubRepo();
+          if (repoInfo) {
+            (provider as GitHubProvider).setDefaults(repoInfo.owner, repoInfo.repo);
+            console.log(`[Extension] GitHub defaults set: ${repoInfo.owner}/${repoInfo.repo}`);
+          }
+        }
       }
     } catch (error) {
       console.log(`[Extension] No saved auth for ${key}`);
