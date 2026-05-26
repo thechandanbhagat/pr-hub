@@ -209,6 +209,31 @@ export class GitHubClient {
   }
 
   /**
+   * Search pull requests involving the authenticated user across all repositories.
+   * Uses GitHub's search API with involves:@me to capture authored, assigned, and review-requested PRs.
+   */
+  public async searchPullRequests(
+    state: 'open' | 'closed' | 'all' = 'open',
+    perPage: number = 100
+  ): Promise<any[]> {
+    if (!this.octokit) {
+      throw new Error('Client not initialized');
+    }
+
+    const stateFilter = state !== 'all' ? ` state:${state}` : '';
+    const query = `is:pr${stateFilter} involves:@me`;
+
+    const { data } = await this.octokit.search.issuesAndPullRequests({
+      q: query,
+      sort: 'updated',
+      order: 'desc',
+      per_page: Math.min(perPage, 100) // GitHub search API caps at 100
+    });
+
+    return data.items;
+  }
+
+  /**
    * List user's repositories
    */
   public async listUserRepositories(page: number = 1, perPage: number = 30): Promise<Repository[]> {

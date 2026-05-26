@@ -17,6 +17,7 @@ import {
 } from '../base/types';
 import { GitHubAuthManager } from './GitHubAuthManager';
 import { GitHubClient } from './GitHubClient';
+import { detectGitHubCLI } from '../../utils/CliAuthDetector';
 
 /**
  * GitHub platform provider
@@ -35,38 +36,48 @@ export class GitHubProvider extends BasePlatformProvider {
   }
 
   /**
-   * Restore authentication from stored credentials
+   * Restore authentication from stored credentials, then fall back to gh CLI.
    */
   public async restoreAuth(): Promise<boolean> {
+    // 1. Try stored credentials first
     try {
       const storedAuth = await this.authManager.getAuth();
-      if (!storedAuth || !storedAuth.token) {
-        return false;
+      if (storedAuth?.token) {
+        if (storedAuth.method === 'oauth' && this.authManager.isTokenExpired(storedAuth.expiresAt)) {
+          console.log('[GitHubProvider] OAuth token expired, cannot restore');
+        } else {
+          this.client.initialize(storedAuth.token);
+          const isValid = await this.client.testConnection();
+          if (isValid) {
+            this._isAuthenticated = true;
+            this.authConfig = storedAuth;
+            console.log('[GitHubProvider] Authentication restored from storage');
+            return true;
+          }
+        }
       }
-
-      // Check if OAuth token is expired
-      if (storedAuth.method === 'oauth' && this.authManager.isTokenExpired(storedAuth.expiresAt)) {
-        console.log('[GitHubProvider] OAuth token expired, cannot restore');
-        return false;
-      }
-
-      // Initialize client with stored token
-      this.client.initialize(storedAuth.token);
-
-      // Test connection
-      const isValid = await this.client.testConnection();
-      if (isValid) {
-        this._isAuthenticated = true;
-        this.authConfig = storedAuth;
-        console.log('[GitHubProvider] Authentication restored');
-        return true;
-      }
-
-      return false;
     } catch (error) {
-      console.error('[GitHubProvider] Failed to restore auth:', error);
-      return false;
+      console.warn('[GitHubProvider] Failed to restore from storage:', error);
     }
+
+    // 2. Fall back to gh CLI (silent)
+    try {
+      const cli = await detectGitHubCLI();
+      if (cli) {
+        this.client.initialize(cli.token);
+        const isValid = await this.client.testConnection();
+        if (isValid) {
+          this._isAuthenticated = true;
+          this.authConfig = { method: 'cli', token: cli.token };
+          console.log('[GitHubProvider] Authentication restored via gh CLI');
+          return true;
+        }
+      }
+    } catch (error) {
+      console.warn('[GitHubProvider] gh CLI fallback failed:', error);
+    }
+
+    return false;
   }
 
   /**
@@ -84,8 +95,8 @@ export class GitHubProvider extends BasePlatformProvider {
       throw new Error('Token is required');
     }
 
-    // Validate PAT format
-    if (!this.authManager.validatePATFormat(config.token)) {
+    // Validate PAT format only for manually-entered tokens (not CLI-sourced)
+    if (config.method !== 'cli' && !this.authManager.validatePATFormat(config.token)) {
       throw new Error('Invalid GitHub PAT format. Expected ghp_... or github_pat_...');
     }
 
@@ -161,31 +172,43 @@ export class GitHubProvider extends BasePlatformProvider {
     }
 
     try {
-      const { owner, repo } = this.getOwnerRepo(options?.repository);
+      // If a specific repository is requested, use single-repo mode
+      if (options?.repository) {
+        const { owner, repo } = this.getOwnerRepo(options.repository);
+        const state = this.mapStatusToGitHubState(options?.status);
+        const githubPRs = await this.client.listPullRequests(owner, repo, state, 1, options?.limit || 30);
+        const repository: RepositoryInfo = {
+          id: `${owner}/${repo}`,
+          name: repo,
+          owner,
+          platform: 'github',
+          fullPath: `${owner}/${repo}`,
+          url: `https://github.com/${owner}/${repo}`
+        };
+        return githubPRs.map(pr => this.mapToPRSummary(pr, repository));
+      }
 
-      // Map status
+      // Multi-repo mode: search for PRs involving the current user across all repos
       const state = this.mapStatusToGitHubState(options?.status);
+      const searchItems = await this.client.searchPullRequests(state, options?.limit || 100);
 
-      // Fetch PRs
-      const githubPRs = await this.client.listPullRequests(
-        owner,
-        repo,
-        state,
-        1,
-        options?.limit || 30
-      );
+      return searchItems.map(item => {
+        // Extract owner/repo from the PR URL: https://github.com/{owner}/{repo}/pull/{number}
+        const urlMatch = item.html_url.match(/github\.com\/([^/]+)\/([^/]+)\/pull\//);
+        const owner = urlMatch?.[1] || 'unknown';
+        const repo = urlMatch?.[2] || 'unknown';
 
-      // Map to common format
-      const repository: RepositoryInfo = {
-        id: `${owner}/${repo}`,
-        name: repo,
-        owner,
-        platform: 'github',
-        fullPath: `${owner}/${repo}`,
-        url: `https://github.com/${owner}/${repo}`
-      };
+        const repository: RepositoryInfo = {
+          id: `${owner}/${repo}`,
+          name: repo,
+          owner,
+          platform: 'github',
+          fullPath: `${owner}/${repo}`,
+          url: `https://github.com/${owner}/${repo}`
+        };
 
-      return githubPRs.map(pr => this.mapToPRSummary(pr, repository));
+        return this.mapSearchResultToPRSummary(item, repository);
+      });
     } catch (error) {
       this.handleError('list PRs', error);
     }
@@ -396,6 +419,14 @@ export class GitHubProvider extends BasePlatformProvider {
   }
 
   /**
+   * Set default repository from a RepositoryInfo object (used by openPRDetails before getPRDetails)
+   */
+  public setDefaultRepository(repository: RepositoryInfo): void {
+    this.defaultOwner = repository.owner;
+    this.defaultRepo = repository.name;
+  }
+
+  /**
    * Helper: Get owner and repo
    */
   private getOwnerRepo(repo?: RepositoryInfo): { owner: string; repo: string } {
@@ -430,6 +461,21 @@ export class GitHubProvider extends BasePlatformProvider {
       createdAt: new Date(githubPR.created_at),
       updatedAt: new Date(githubPR.updated_at),
       url: githubPR.html_url
+    };
+  }
+
+  /** Map a GitHub search result item to PRSummary (search results differ slightly from PR objects) */
+  private mapSearchResultToPRSummary(item: any, repository: RepositoryInfo): PRSummary {
+    return {
+      id: item.number.toString(),
+      platformType: 'github',
+      title: item.title,
+      status: this.mapStatus(item.state, item.pull_request?.merged_at || null),
+      author: this.mapIdentity(item.user),
+      repository,
+      createdAt: new Date(item.created_at),
+      updatedAt: new Date(item.updated_at),
+      url: item.html_url
     };
   }
 
