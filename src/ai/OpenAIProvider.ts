@@ -1,6 +1,8 @@
 import { BaseAIProvider } from './AIProvider';
 import axios from 'axios';
 
+// @group OpenAIProvider : OpenAI and Azure OpenAI REST API provider
+
 /**
  * OpenAI AI Provider
  * Uses OpenAI's API - requires API key
@@ -8,16 +10,17 @@ import axios from 'axios';
 export class OpenAIProvider extends BaseAIProvider {
   private apiKey: string;
   private model: string;
-  private readonly endpoint = 'https://api.openai.com/v1';
+  private readonly endpoint: string;
 
-  constructor(apiKey: string, model: string = 'gpt-4o-mini') {
+  constructor(apiKey: string, model: string = 'gpt-4o-mini', endpoint?: string) {
     super();
     this.apiKey = apiKey;
     this.model = model;
+    this.endpoint = endpoint ?? 'https://api.openai.com/v1';
   }
 
   getName(): string {
-    return 'OpenAI';
+    return this.endpoint.includes('azure') ? 'Azure OpenAI' : 'OpenAI';
   }
 
   async isAvailable(): Promise<boolean> {
