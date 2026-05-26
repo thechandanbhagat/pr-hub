@@ -20,6 +20,7 @@ import {
 import { AzureAuthManager } from './AzureAuthManager';
 import { AzureClient } from './AzureClient';
 import { GitPullRequest } from 'azure-devops-node-api/interfaces/GitInterfaces';
+import { detectAzureCLI, detectAzureDevOpsOrg } from '../../utils/CliAuthDetector';
 
 /**
  * Azure DevOps platform provider
@@ -40,55 +41,84 @@ export class AzureDevOpsProvider extends BasePlatformProvider {
   }
 
   /**
-   * Restore authentication from stored credentials
+   * Restore authentication from stored credentials, then fall back to az CLI.
    */
   public async restoreAuth(): Promise<boolean> {
+    console.log('[AzureDevOpsProvider] Attempting to restore authentication...');
+
+    // 1. Try stored PAT credentials
     try {
-      console.log('[AzureDevOpsProvider] Attempting to restore authentication...');
-
-      // Try to get stored organization from workspace state
       const storedOrg = await this.authManager.getStoredOrganization();
-      console.log('[AzureDevOpsProvider] Retrieved stored organization:', storedOrg);
+      if (storedOrg) {
+        const token = await this.authManager.getToken(storedOrg);
+        if (token) {
+          this.organization = storedOrg;
+          this.client = new AzureClient(this.organization);
+          await this.client.initialize(token);
 
-      if (!storedOrg) {
-        console.log('[AzureDevOpsProvider] No stored organization found');
-        return false;
+          if (await this.client.testConnection()) {
+            this._isAuthenticated = true;
+            console.log('[AzureDevOpsProvider] Authentication restored from storage');
+            return true;
+          }
+        }
       }
-
-      const token = await this.authManager.getToken(storedOrg);
-      console.log('[AzureDevOpsProvider] Retrieved token:', token ? 'YES (length: ' + token.length + ')' : 'NO');
-
-      if (!token) {
-        console.log('[AzureDevOpsProvider] No token found for organization:', storedOrg);
-        return false;
-      }
-
-      // Re-authenticate
-      this.organization = storedOrg;
-      this.client = new AzureClient(this.organization);
-      await this.client.initialize(token);
-
-      const isValid = await this.client.testConnection();
-      console.log('[AzureDevOpsProvider] Connection test result:', isValid);
-
-      if (isValid) {
-        this._isAuthenticated = true;
-        console.log('[AzureDevOpsProvider] Authentication restored successfully');
-        return true;
-      }
-
-      console.log('[AzureDevOpsProvider] Connection test failed');
-      return false;
     } catch (error) {
-      console.error('[AzureDevOpsProvider] Failed to restore auth:', error);
-      return false;
+      console.warn('[AzureDevOpsProvider] Failed to restore from storage:', error);
     }
+
+    // 2. Fall back to az CLI (silent)
+    try {
+      const [cli, org] = await Promise.all([detectAzureCLI(), detectAzureDevOpsOrg()]);
+      if (cli && org) {
+        const normalizedOrg = this.authManager.normalizeOrganizationUrl(org);
+        this.organization = normalizedOrg;
+        this.client = new AzureClient(normalizedOrg);
+        await this.client.initializeWithBearerToken(normalizedOrg, cli.token);
+
+        if (await this.client.testConnection()) {
+          this._isAuthenticated = true;
+          // Persist the org so we can re-use it for future CLI auth
+          await this.authManager.storeOrganization(normalizedOrg);
+          console.log('[AzureDevOpsProvider] Authentication restored via az CLI');
+          return true;
+        }
+      }
+    } catch (error) {
+      console.warn('[AzureDevOpsProvider] az CLI fallback failed:', error);
+    }
+
+    return false;
   }
 
   /**
    * Authentication
    */
   public async authenticate(config: AuthConfig): Promise<void> {
+    const organization = (config as any).organization;
+
+    if (config.method === 'cli') {
+      // CLI bearer token path — org is required
+      if (!organization || !config.token) {
+        throw new Error('Organization URL and token are required for CLI authentication');
+      }
+
+      this.organization = this.authManager.normalizeOrganizationUrl(organization);
+      this.client = new AzureClient(this.organization);
+      await this.client.initializeWithBearerToken(this.organization, config.token);
+
+      if (!await this.client.testConnection()) {
+        throw new Error('Failed to connect to Azure DevOps with CLI token.');
+      }
+
+      // Only store the org (bearer tokens expire; re-detected on each restoreAuth)
+      await this.authManager.storeOrganization(this.organization);
+      this._isAuthenticated = true;
+      this.authConfig = config;
+      console.log('[AzureDevOpsProvider] Authenticated via CLI bearer token');
+      return;
+    }
+
     if (config.method !== 'pat') {
       throw new Error('Azure DevOps only supports PAT authentication');
     }
@@ -98,7 +128,6 @@ export class AzureDevOpsProvider extends BasePlatformProvider {
     }
 
     // Extract organization from token info or config
-    const organization = (config as any).organization;
     if (!organization) {
       throw new Error('Organization URL is required');
     }
@@ -786,16 +815,12 @@ export class AzureDevOpsProvider extends BasePlatformProvider {
   }
 
   private mapChangeType(azureChangeType: number): ChangeType {
-    // Azure DevOps change type values:
-    // 1 = add, 2 = edit, 4 = delete, 8 = rename, 16 = sourceRename (rename in source)
-    switch (azureChangeType) {
-      case 1: return 'add';
-      case 2: return 'edit';
-      case 4: return 'delete';
-      case 8: return 'rename';
-      case 16: return 'edit'; // sourceRename - treat as edit in PR context
-      default: return 'edit';
-    }
+    // Azure DevOps VersionControlChangeType (can be a bitmask):
+    // Add = 1, Edit = 2, Encoding = 4, Rename = 8, Delete = 16
+    if (azureChangeType & 16) { return 'delete'; }
+    if (azureChangeType & 1)  { return 'add'; }
+    if (azureChangeType & 8)  { return 'rename'; }
+    return 'edit';
   }
 
   private mapReviewerStatus(vote: number): 'pending' | 'approved' | 'rejected' | 'commented' {
