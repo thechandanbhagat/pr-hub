@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { PRSummary, PRDetails, FileChange } from '../providers/base/types';
 import { IPlatformProvider } from '../providers/base/IPlatformProvider';
+import { PRCacheManager } from '../cache/PRCacheManager';
 
 /**
  * Webview panel for displaying PR details
@@ -14,7 +15,8 @@ export class PRDetailsPanel {
   private constructor(
     panel: vscode.WebviewPanel,
     private provider: IPlatformProvider,
-    private prSummary: PRSummary
+    private prSummary: PRSummary,
+    private cacheManager: PRCacheManager
   ) {
     this.panel = panel;
 
@@ -47,13 +49,15 @@ export class PRDetailsPanel {
   public static async createOrShow(
     extensionUri: vscode.Uri,
     provider: IPlatformProvider,
-    prSummary: PRSummary
+    prSummary: PRSummary,
+    cacheManager: PRCacheManager
   ): Promise<void> {
     // If panel already exists, reveal it
     if (PRDetailsPanel.currentPanel) {
       PRDetailsPanel.currentPanel.panel.reveal(vscode.ViewColumn.One);
       PRDetailsPanel.currentPanel.prSummary = prSummary;
       PRDetailsPanel.currentPanel.provider = provider;
+      PRDetailsPanel.currentPanel.cacheManager = cacheManager;
       await PRDetailsPanel.currentPanel.update();
       return;
     }
@@ -69,30 +73,57 @@ export class PRDetailsPanel {
       }
     );
 
-    PRDetailsPanel.currentPanel = new PRDetailsPanel(panel, provider, prSummary);
+    PRDetailsPanel.currentPanel = new PRDetailsPanel(panel, provider, prSummary, cacheManager);
   }
 
   /**
-   * Update the webview content
+   * Update the webview content — show cache immediately, refresh in background
    */
   private async update(): Promise<void> {
-    this.panel.webview.html = this.getLoadingHtml();
+    const prId = String(this.prSummary.id);
+    const cached = await this.cacheManager.get(this.prSummary.platformType, prId);
 
+    if (cached) {
+      // Render cached data instantly so the panel is never blank
+      this.files = cached.files;
+      this.panel.webview.html = this.getDetailsHtml(cached.details, cached.files, cached.lastSyncedAt);
+      // Silently refresh in background and update when done
+      this.backgroundRefresh(prId);
+    } else {
+      // No cache — show loading, then fetch
+      this.panel.webview.html = this.getLoadingHtml();
+      await this.fetchAndRender(prId);
+    }
+  }
+
+  // @group CacheSupport : Cache-aware fetch and background sync
+  /** Fetch fresh data, save to cache, and render — used when no cache exists */
+  private async fetchAndRender(prId: string): Promise<void> {
     try {
-      // Fetch full PR details
-      const details = await this.provider.getPRDetails(this.prSummary.id);
-
-      // Fetch file changes
-      const files = await this.provider.getFileChanges(this.prSummary.id);
-
-      // Store files for later use when clicking on a file
+      const details = await this.provider.getPRDetails(prId);
+      const files = await this.provider.getFileChanges(prId);
       this.files = files;
-
-      // Update webview with full details
+      await this.cacheManager.set(this.prSummary.platformType, prId, details, files);
       this.panel.webview.html = this.getDetailsHtml(details, files);
     } catch (error: any) {
       this.panel.webview.html = this.getErrorHtml(error.message || 'Failed to load PR details');
     }
+  }
+
+  /** Fetch fresh data in background; re-render and save cache when done */
+  private backgroundRefresh(prId: string): void {
+    (async () => {
+      try {
+        const details = await this.provider.getPRDetails(prId);
+        const files = await this.provider.getFileChanges(prId);
+        this.files = files;
+        await this.cacheManager.set(this.prSummary.platformType, prId, details, files);
+        // Re-render with fresh data (no cached-at banner)
+        this.panel.webview.html = this.getDetailsHtml(details, files);
+      } catch {
+        // Silently ignore — the user is already seeing the cached snapshot
+      }
+    })();
   }
 
   /**
@@ -160,8 +191,9 @@ export class PRDetailsPanel {
 
   /**
    * Get PR details HTML
+   * @param cachedAt When set, shows a "cached data" banner that disappears after background refresh
    */
-  private getDetailsHtml(details: PRDetails, files: FileChange[]): string {
+  private getDetailsHtml(details: PRDetails, files: FileChange[], cachedAt?: Date): string {
     const totalAdditions = files.reduce((sum, f) => sum + (f.additions || 0), 0);
     const totalDeletions = files.reduce((sum, f) => sum + (f.deletions || 0), 0);
 
@@ -397,9 +429,33 @@ export class PRDetailsPanel {
           .action-button:hover {
             background: var(--vscode-button-hoverBackground);
           }
+          .cache-banner {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 6px 12px;
+            margin-bottom: 14px;
+            background: var(--vscode-textBlockQuote-background);
+            border-left: 3px solid var(--vscode-textLink-foreground);
+            border-radius: 3px;
+            font-size: 0.82em;
+            color: var(--vscode-descriptionForeground);
+          }
+          .cache-spinner {
+            display: inline-block;
+            width: 9px;
+            height: 9px;
+            border: 2px solid var(--vscode-descriptionForeground);
+            border-top-color: transparent;
+            border-radius: 50%;
+            animation: spin 0.7s linear infinite;
+            flex-shrink: 0;
+          }
+          @keyframes spin { to { transform: rotate(360deg); } }
         </style>
       </head>
       <body>
+        ${cachedAt ? `<div class="cache-banner"><span class="cache-spinner"></span><span>Showing data cached ${this.formatAge(cachedAt)} ago &mdash; refreshing in background&hellip;</span></div>` : ''}
         <h1>${this.escapeHtml(details.title)}</h1>
 
         <div class="metadata">
@@ -583,6 +639,17 @@ export class PRDetailsPanel {
       </body>
       </html>
     `;
+  }
+
+  // @group Utilities : Helpers for formatting and display
+  private formatAge(date: Date): string {
+    const seconds = Math.floor((Date.now() - date.getTime()) / 1000);
+    if (seconds < 60) return `${seconds}s`;
+    const minutes = Math.floor(seconds / 60);
+    if (minutes < 60) return `${minutes}m`;
+    const hours = Math.floor(minutes / 60);
+    if (hours < 24) return `${hours}h`;
+    return `${Math.floor(hours / 24)}d`;
   }
 
   private getPlatformName(platformType: string): string {
