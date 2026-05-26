@@ -111,6 +111,12 @@
         "icon": "$(filter)"
       },
       {
+        "command": "prReviewer.refreshPlatform",
+        "title": "Refresh",
+        "category": "PR Reviewer",
+        "icon": "$(refresh)"
+      },
+      {
         "command": "prReviewer.reviewWithCopilot",
         "title": "AI Review with GitHub Copilot",
         "category": "PR Reviewer",
@@ -120,6 +126,12 @@
         "command": "prReviewer.openPRDetails",
         "title": "Open PR Details",
         "category": "PR Reviewer"
+      },
+      {
+        "command": "prReviewer.openAISettings",
+        "title": "AI Settings (Provider, Model & Keys)",
+        "category": "PR Reviewer",
+        "icon": "$(settings-gear)"
       }
     ],
     "viewsContainers": {
@@ -154,9 +166,18 @@
         {
           "command": "prReviewer.configurePlatform",
           "when": "view == prReviewerView"
+        },
+        {
+          "command": "prReviewer.openAISettings",
+          "when": "view == prReviewerView"
         }
       ],
       "view/item/context": [
+        {
+          "command": "prReviewer.refreshPlatform",
+          "when": "view == prReviewerView && viewItem == platform",
+          "group": "inline"
+        },
         {
           "command": "prReviewer.openPRDetails",
           "when": "view == prReviewerView && viewItem == pr",
@@ -174,6 +195,11 @@
         }
       ]
     },
+    "languageModels": [
+      {
+        "vendor": "copilot"
+      }
+    ],
     "configuration": {
       "title": "PR Reviewer",
       "properties": {
@@ -194,7 +220,10 @@
         },
         "prReviewer.platforms.github.authMethod": {
           "type": "string",
-          "enum": ["pat", "oauth"],
+          "enum": [
+            "pat",
+            "oauth"
+          ],
           "default": "pat",
           "description": "GitHub authentication method"
         },
@@ -210,7 +239,10 @@
         },
         "prReviewer.platforms.gitlab.authMethod": {
           "type": "string",
-          "enum": ["pat", "oauth"],
+          "enum": [
+            "pat",
+            "oauth"
+          ],
           "default": "pat",
           "description": "GitLab authentication method"
         },
@@ -226,9 +258,37 @@
         },
         "prReviewer.ai.provider": {
           "type": "string",
-          "enum": ["github-models", "openai", "azure-openai", "copilot"],
+          "enum": [
+            "github-models",
+            "openai",
+            "azure-openai",
+            "copilot"
+          ],
+          "enumDescriptions": [
+            "GitHub Models API — free tier with a GitHub account",
+            "OpenAI API — requires API key",
+            "Azure OpenAI — requires Azure deployment and API key",
+            "GitHub Copilot Chat — uses your Copilot subscription via VS Code LM API"
+          ],
           "default": "github-models",
-          "description": "AI provider for code reviews (github-models is free with GitHub authentication)"
+          "description": "AI provider for code reviews. Use 'AI Settings' command to configure keys securely."
+        },
+        "prReviewer.ai.copilotModel": {
+          "type": "string",
+          "enum": [
+            "gpt-4o-mini",
+            "gpt-4o",
+            "claude-3.5-sonnet",
+            "o1-mini"
+          ],
+          "enumDescriptions": [
+            "GPT-4o Mini — free/included in Copilot plans, recommended",
+            "GPT-4o — more capable but counts against premium requests",
+            "Claude 3.5 Sonnet — good quality, counts against premium requests",
+            "o1 Mini — reasoning model, counts against premium requests"
+          ],
+          "default": "gpt-4o-mini",
+          "description": "Copilot Chat model family to use. Defaults to gpt-4o-mini to avoid unexpected premium charges (e.g. Claude Opus)."
         },
         "prReviewer.ai.githubToken": {
           "type": "string",
@@ -262,7 +322,11 @@
         },
         "prReviewer.cache.strategy": {
           "type": "string",
-          "enum": ["manual", "auto-sync", "hybrid"],
+          "enum": [
+            "manual",
+            "auto-sync",
+            "hybrid"
+          ],
           "default": "hybrid",
           "description": "Cache synchronization strategy"
         },
@@ -333,22 +397,24 @@
     "watch": "tsc -watch -p ./",
     "pretest": "npm run compile && npm run lint",
     "lint": "eslint src --ext ts",
-    "test": "node ./out/test/runTest.js"
+    "test": "node ./out/test/runTest.js",
+    "test:unit": "vitest run"
   },
   "devDependencies": {
+    "@types/better-sqlite3": "^7.6.8",
     "@types/node": "^20.0.0",
     "@types/vscode": "^1.85.0",
-    "@types/better-sqlite3": "^7.6.8",
     "@typescript-eslint/eslint-plugin": "^6.0.0",
     "@typescript-eslint/parser": "^6.0.0",
     "eslint": "^8.0.0",
-    "typescript": "^5.3.0"
+    "typescript": "^5.3.0",
+    "vitest": "^4.1.7"
   },
   "dependencies": {
-    "azure-devops-node-api": "^12.5.0",
-    "@octokit/rest": "^20.0.0",
     "@gitbeaker/node": "^35.8.1",
+    "@octokit/rest": "^20.0.0",
     "axios": "^1.6.0",
+    "azure-devops-node-api": "^12.5.0",
     "date-fns": "^3.0.0"
   }
 }

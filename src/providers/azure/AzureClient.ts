@@ -38,6 +38,23 @@ export class AzureClient {
   }
 
   /**
+   * Initialize connection with a bearer token (e.g. from az CLI)
+   */
+  public async initializeWithBearerToken(orgUrl: string, token: string): Promise<void> {
+    try {
+      this.organization = orgUrl;
+      const authHandler = azdev.getBearerHandler(token);
+      this.connection = new azdev.WebApi(this.organization, authHandler);
+      this.gitApi = await this.connection.getGitApi();
+
+      console.log('[AzureClient] Initialized with bearer token for:', this.organization);
+    } catch (error) {
+      console.error('[AzureClient] Bearer initialization failed:', error);
+      throw new Error(`Failed to initialize Azure DevOps client with bearer token: ${error}`);
+    }
+  }
+
+  /**
    * Test connection
    */
   public async testConnection(): Promise<boolean> {
@@ -279,7 +296,12 @@ export class AzureClient {
           repositoryId,
           normalizedPath,
           project,
-          { versionDescriptor } as any
+          undefined,   // scopePath
+          undefined,   // recursionLevel
+          undefined,   // includeContentMetadata
+          undefined,   // latestProcessedChange
+          undefined,   // download
+          versionDescriptor
         );
 
         console.log('[AzureClient] Item retrieved:', item?.objectId, item?.path);

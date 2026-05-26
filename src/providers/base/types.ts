@@ -18,7 +18,7 @@ export type SyncStatus = 'fresh' | 'stale' | 'outdated' | 'error';
 
 export type WatchStatus = 'unwatched' | 'watching';
 
-export type AuthMethod = 'pat' | 'oauth' | 'app-password';
+export type AuthMethod = 'pat' | 'oauth' | 'app-password' | 'cli';
 
 /**
  * Common identity information
